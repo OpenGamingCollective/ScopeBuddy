@@ -36,6 +36,7 @@ ScopeBuddy can automatically detect your display settings and configure gamescop
 * **SCB_AUTO_VRR=1**: Automatically enable adaptive sync if VRR is active on your display
 * **SCB_AUTO_REFRESH=1**: Automatically set an explicit refresh rate (`-r`) to your current monitor refresh rate. **NOTE: this has known limitations, and often doesn't work if `--adaptive-sync` or `SCB_AUTO_VRR` is set.**
 * **SCB_AUTO_FRAME_LIMIT=1**: Automatically set a gamescope's framerate limiter (`--framerate-limit`) to your current monitor refresh rate. **NOTE: this has known limitations, and often doesn't work if `--adaptive-sync` or `SCB_AUTO_VRR` is set.**
+* **SCB_AUTO_KEYBOARD_LAYOUT=1**: Automatically pass your desktop's current keyboard layout to gamescope by setting `XKB_DEFAULT_LAYOUT` (and `XKB_DEFAULT_VARIANT` if needed), e.g. `XKB_DEFAULT_LAYOUT=de`. Nested gamescope otherwise defaults to a US layout. A manually set `XKB_DEFAULT_LAYOUT` always takes priority. The layout is read from KDE Plasma (`kxkbrc`), GNOME (`gsettings`), or the system-wide layout (`localectl`) as fallback, and does not need any of the display tools below.
 
 ### Desktop Environment Support
 
@@ -60,6 +61,8 @@ SCB_AUTO_HDR=1
 SCB_AUTO_VRR=1
 SCB_AUTO_REFRESH=1
 SCB_AUTO_FRAME_LIMIT=1
+# Use the desktop's keyboard layout inside gamescope
+SCB_AUTO_KEYBOARD_LAYOUT=1
 ```
 
 ### GNOME Support
@@ -173,6 +176,12 @@ Optional for `$SCB_AUTO_RES`/`$SCB_AUTO_HDR`/`$SCB_AUTO_VRR`:
 * **KDE Plasma**: `kscreen-doctor` (usually pre-installed) and `jq` (installed by default on Bazzite)
 * **GNOME**: Either `gdctl` with `--format=json` support (requires `jq`) OR `gnome-randr` (see GNOME Support section above)
 * **Wlroots Compositor**: Uses "wlr-randr" (requires `jq`)
+
+Optional for `$SCB_AUTO_KEYBOARD_LAYOUT`:
+
+* **KDE Plasma**: `busctl` (part of systemd) to pick the active layout when several are configured
+* **GNOME**: `gsettings`
+* **Other desktops**: `localectl` (part of systemd)
 
 #### Using curl
 
