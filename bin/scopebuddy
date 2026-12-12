@@ -63,6 +63,7 @@ SCB_AUTO_HDR=${SCB_AUTO_HDR:-0}
 SCB_AUTO_VRR=${SCB_AUTO_VRR:-0}
 SCB_AUTO_REFRESH=${SCB_AUTO_REFRESH:-0}
 SCB_AUTO_FRAME_LIMIT=${SCB_AUTO_FRAME_LIMIT:-0}
+SCB_AUTO_KEYBOARD_LAYOUT=${SCB_AUTO_KEYBOARD_LAYOUT:-0}
 
 # We want to ignore -e and --steam gamescope flags as they are currently broken and crash gamescope
 SCB_STEAMARGIGNORE=${SCB_STEAMARGIGNORE:-1}
@@ -385,6 +386,71 @@ wlr_get_mode_info() {
     wlr_get_primary_display "$prefer" | jq -r '
         .modes[] | select(.current == true) | {width: .width, height: .height, refresh: .refresh}
     '
+}
+# Reads a key from the [Layout] group of KDE's kxkbrc.
+# Params:
+#    $1: (Required) key name, ex: "LayoutList"
+kde_read_kxkbrc() {
+    local key="$1"
+    local file="$XDG_CONFIG_HOME/kxkbrc"
+    [ -f "$file" ] || return 0
+    awk -v key="$key" '
+        /^\[/ { in_group = ($0 == "[Layout]"); next }
+        in_group && index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }
+    ' "$file"
+}
+# Detects the keyboard layout that is currently active on the desktop, for use with SCB_AUTO_KEYBOARD_LAYOUT.
+# Prints "<layout>:<variant>" (variant may be empty), ex: "de:" or "de:nodeadkeys".
+# Prints nothing if no layout could be detected.
+detect_keyboard_layout() {
+    local layout="" variant=""
+
+    # KDE Plasma: layouts configured in System Settings are stored in kxkbrc
+    if [ -n "$KDE_FULL_SESSION" ] && [ "$(kde_read_kxkbrc Use)" = "true" ]; then
+        local layouts variants index=0
+        layouts=$(kde_read_kxkbrc LayoutList)
+        variants=$(kde_read_kxkbrc VariantList)
+        # Ask the keyboard daemon which of the configured layouts is active, defaults to the first one
+        if command -v busctl >/dev/null 2>&1; then
+            index=$(busctl --user call org.kde.keyboard /Layouts org.kde.KeyboardLayouts getLayout 2>/dev/null | awk '{ print $2 }' || true)
+            [[ "$index" =~ ^[0-9]+$ ]] || index=0
+        fi
+        # Fall back to the first layout if the index is out of range
+        [ "$index" -lt "$(echo "$layouts" | awk -F',' '{ print NF }')" ] || index=0
+        layout=$(echo "$layouts" | awk -F',' -v i="$index" '{ print $(i + 1) }')
+        variant=$(echo "$variants" | awk -F',' -v i="$index" '{ print $(i + 1) }')
+    fi
+
+    # GNOME: input sources are stored in gsettings as "layout" or "layout+variant",
+    # mru-sources lists the most recently used source first
+    if [ -z "$layout" ] && command -v gsettings >/dev/null 2>&1 && \
+       { [ "$XDG_CURRENT_DESKTOP" = "GNOME" ] || [ "$DESKTOP_SESSION" = "gnome" ]; }; then
+        local key source=""
+        for key in mru-sources sources; do
+            source=$(gsettings get org.gnome.desktop.input-sources "$key" 2>/dev/null | grep -oP "\('xkb', '\K[^']+" | awk 'NR == 1' || true)
+            [ -n "$source" ] && break
+        done
+        if [ -n "$source" ]; then
+            layout="${source%%+*}"
+            if [[ "$source" == *+* ]]; then
+                variant="${source#*+}"
+            fi
+        fi
+    fi
+
+    # Everything else (and desktops using the system default): system-wide layout from systemd-localed
+    if [ -z "$layout" ] && command -v localectl >/dev/null 2>&1; then
+        local status
+        status=$(localectl status 2>/dev/null || true)
+        layout=$(echo "$status" | awk -F': *' '/X11 Layout:/ { print $2 }')
+        variant=$(echo "$status" | awk -F': *' '/X11 Variant:/ { print $2 }')
+    fi
+
+    # Only return sane values, this also filters out "(unset)" and "n/a"
+    if [[ "$layout" =~ ^[A-Za-z0-9_,-]+$ ]]; then
+        [[ "$variant" =~ ^[A-Za-z0-9_,-]*$ ]] || variant=""
+        echo "$layout:$variant"
+    fi
 }
 # Check for non-steam appid patterns and return an standardized auto value for SCB_APPID
 nonsteam_appid_detect() {
@@ -750,6 +816,25 @@ https://github.com/OpenGamingCollective/ScopeBuddy#wlroots-compositor-support"
                 gamescope_opts=$(replace_or_append_arg "$gamescope_opts" "--framerate-limit[[:space:]]*[0-9.]+" "--framerate-limit $REFRESH_RATE")
         fi
     fi
+    # Nested gamescope defaults to a US keymap unless XKB_DEFAULT_LAYOUT is set, so pass on the desktop's layout.
+    # This does not depend on the display backend and is not needed without gamescope.
+    if [ "$SCB_AUTO_KEYBOARD_LAYOUT" -eq 1 ] && [ "$SCB_NOSCOPE" -eq 0 ]; then
+        if [ -n "${XKB_DEFAULT_LAYOUT:-}" ]; then
+            # An explicitly set layout (environment or config) always wins
+            echo "SCB_AUTO_KEYBOARD_LAYOUT: keeping already set XKB_DEFAULT_LAYOUT=$XKB_DEFAULT_LAYOUT"
+        else
+            KEYBOARD_LAYOUT=$(detect_keyboard_layout)
+            if [ -n "$KEYBOARD_LAYOUT" ]; then
+                export XKB_DEFAULT_LAYOUT="${KEYBOARD_LAYOUT%%:*}"
+                if [ -n "${KEYBOARD_LAYOUT#*:}" ] && [ -z "${XKB_DEFAULT_VARIANT:-}" ]; then
+                    export XKB_DEFAULT_VARIANT="${KEYBOARD_LAYOUT#*:}"
+                fi
+                echo "SCB_AUTO_KEYBOARD_LAYOUT: using XKB_DEFAULT_LAYOUT=$XKB_DEFAULT_LAYOUT${XKB_DEFAULT_VARIANT:+ XKB_DEFAULT_VARIANT=$XKB_DEFAULT_VARIANT}"
+            else
+                echo "Warning: SCB_AUTO_KEYBOARD_LAYOUT could not detect a keyboard layout, set XKB_DEFAULT_LAYOUT manually (e.g. 'export XKB_DEFAULT_LAYOUT=de' in your ScopeBuddy configuration)"
+            fi
+        fi
+    fi
 else
     # Make the default config file
     if [ ! -d "$SCB_CONFIGDIR/AppID" ]; then
@@ -779,6 +864,9 @@ else
 #SCB_AUTO_RES=1
 #SCB_AUTO_HDR=1
 #SCB_AUTO_VRR=1
+# To use your desktop's current keyboard layout inside gamescope (which otherwise defaults to US), you can use
+# SCB_AUTO_KEYBOARD_LAYOUT. This sets XKB_DEFAULT_LAYOUT (e.g. XKB_DEFAULT_LAYOUT=de) for you, unless you already set it yourself.
+#SCB_AUTO_KEYBOARD_LAYOUT=1
 # AUTO_HDR can also be applied without gamescope when running in NOSCOPE mode, however, this requires a Proton
 # version with wayland HDR support. This will automatically add PROTON_ENABLE_WAYLAND and PROTON_ENABLE_HDR to env.
 # Note that this WILL cause your game to run in wayland mode, which will break the steam overlay.
